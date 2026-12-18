@@ -7,29 +7,29 @@
 #   - CD resolves the full transitive lock from this file with pip-compile (`--generate-hashes`), installs it with
 #     `--require-hashes` into .python_packages and ships the lock inside the artifact (requirements.lock.txt).
 # Bump a pin here (Dependabot does it weekly) and both CI and CD follow.
-fastapi==0.115.12
+fastapi==0.168.1
 azure-functions==1.21.3
-sqlalchemy==2.0.40
-alembic==1.15.2
-pydantic==2.11.3
-pydantic-settings==2.8.1
-pyodbc==5.2.0
-azure-identity==1.21.0
-azure-core==1.33.0
-azure-storage-blob==12.25.1
-azure-storage-queue==12.12.0
+sqlalchemy==2.1.10
+alembic==1.20.1
+pydantic==2.14.4
+pydantic-settings==2.16.4
+pyodbc==5.5.0
+azure-identity==1.27.1
+azure-core==1.41.0
+azure-storage-blob==12.31.1
+azure-storage-queue==12.18.2
 azure-ai-documentintelligence==1.0.2
-azure-communication-email==1.0.0
+azure-communication-email==1.1.0
 openai==1.75.0
 opencv-python-headless==4.11.0.86
-numpy==2.2.4
+numpy==2.5.5
 stripe==11.6.0
-pyjwt==2.10.1
+pyjwt==2.15.1
 cryptography==44.0.2
 # Server-side image validation / EXIF stripping (app/core/image_safety.py, ADR-0025).
 pillow==11.1.0
-httpx==0.28.1
-python-multipart==0.0.20
-azure-monitor-opentelemetry==1.6.8
-opentelemetry-api==1.31.1
+httpx==0.29.0
+python-multipart==0.0.34
+azure-monitor-opentelemetry==1.8.13
+opentelemetry-api==1.46.1
 tzdata==2026.6; sys_platform == 'win32'

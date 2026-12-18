@@ -1,0 +1,26 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "APP_ENV": "local",
+    "AUTH_MODE": "dev",
+    "DATABASE_URL": "sqlite:///./cardsnap.db",
+    "DATABASE_AUTH": "none",
+    "BLOB_BACKEND": "local",
+    "QUEUE_BACKEND": "azure",
+    "STORAGE_CONNECTION_STRING": "UseDevelopmentStorage=true",
+    "SCAN_QUEUE_NAME": "scan-jobs",
+    "WEBHOOK_QUEUE_NAME": "webhook-jobs",
+    "OCR_BACKEND": "fake",
+    "VISION_BACKEND": "fake",
+    "BILLING_BACKEND": "fake",
+    "EMAIL_BACKEND": "console",
+    "AZURE_OPENAI_DEPLOYMENT": "vision",
+    "PUBLIC_API_BASE_URL": "http://localhost:7071",
+    "APP_BASE_URL": "http://localhost:5173",
+    "CORS_ALLOWED_ORIGINS": "http://localhost:5173",
+    "LOCAL_BLOB_DIR": "./.localblob",
+    "LOCAL_BLOB_SIGNING_KEY": "dev-only-key"
+  }
+}

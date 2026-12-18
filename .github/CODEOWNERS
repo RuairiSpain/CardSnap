@@ -1,0 +1,13 @@
+# Replace the team handles with your organisation's teams (Settings > Teams). Later rules win.
+*                   @cardsnap/ops @cardsnap/backend @cardsnap/frontend
+
+/backend/           @cardsnap/backend
+/frontend/          @cardsnap/frontend
+/infra/             @cardsnap/ops
+/.github/           @cardsnap/ops
+
+# Contract documents need all three builders (IMPLEMENTATION_PLAN: contract changes are approved by everyone).
+/docs/API.md        @cardsnap/backend @cardsnap/frontend @cardsnap/ops
+/docs/DATA_MODEL.md @cardsnap/backend @cardsnap/frontend @cardsnap/ops
+/docs/ARCHITECTURE.md @cardsnap/backend @cardsnap/frontend @cardsnap/ops
+/docs/adr/          @cardsnap/backend @cardsnap/frontend @cardsnap/ops

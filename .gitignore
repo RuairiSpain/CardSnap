@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.coverage
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+backend/.env
+backend/cardsnap.db
+backend/.localblob/
+backend/local.settings.json
+backend/.python_packages/
+# Node
+node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/dev-dist/
+# Azure / tooling
+infra/**/*.json.bak
+__azurite_db*
+__blobstorage__/
+__queuestorage__/
+.DS_Store

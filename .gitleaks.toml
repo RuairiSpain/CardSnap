@@ -1,0 +1,18 @@
+# gitleaks configuration (ADR-0025): default rules plus allow-lists for deliberate, non-secret test values.
+title = "cardsnap gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures and documented placeholders"
+paths = [
+  '''backend/tests/.*''',
+  '''frontend/tests/.*''',
+  '''backend/\.env\.example''',
+  '''backend/local\.settings\.sample\.json''',
+]
+regexes = [
+  '''dev-only-key''',
+  '''cardsnap-local-dev-webhook-key''',
+]

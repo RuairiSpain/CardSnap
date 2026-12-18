@@ -52,14 +52,14 @@ jobs:
             echo "::notice::No ${{ matrix.language }} sources yet; skipping CodeQL"
           fi
 
-      - uses: github/codeql-action/init@v3 # TODO(ADR-0025): pin to the release commit SHA; Dependabot keeps pins current
+      - uses: github/codeql-action/init@v4 # TODO(ADR-0025): pin to the release commit SHA; Dependabot keeps pins current
         if: steps.sources.outputs.present == 'true'
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
 
-      - uses: github/codeql-action/analyze@v3 # TODO(ADR-0025): pin to the release commit SHA; Dependabot keeps pins current
+      - uses: github/codeql-action/analyze@v4 # TODO(ADR-0025): pin to the release commit SHA; Dependabot keeps pins current
         if: steps.sources.outputs.present == 'true'
         with:
           category: /language:${{ matrix.language }}

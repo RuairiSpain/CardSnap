@@ -310,7 +310,7 @@ jobs:
 
       - name: Upload Checkov results to code scanning
         if: always() && hashFiles('checkov-results/results_sarif.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3 # TODO(ADR-0025): pin to the release commit SHA; Dependabot keeps pins current
+        uses: github/codeql-action/upload-sarif@v4 # TODO(ADR-0025): pin to the release commit SHA; Dependabot keeps pins current
         with:
           sarif_file: checkov-results/results_sarif.sarif
           category: checkov

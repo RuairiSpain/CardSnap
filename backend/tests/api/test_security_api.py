@@ -246,11 +246,15 @@ def test_webhook_secrets_are_sealed_at_rest_and_shown_once(api: Api) -> None:
     with api.container.session() as session:
         session.get(WebhookEndpoint, uuid.UUID(endpoint_id)).secret = "e1.old." + "A" * 70  # type: ignore[union-attr]
     before = len(api.container.webhook_sender.calls)  # type: ignore[attr-defined]
-    api.client.post(f"/api/v1/webhooks/{endpoint_id}/test", headers=api.h())
+    rejected = api.client.post(f"/api/v1/webhooks/{endpoint_id}/test", headers=api.h())
+    assert rejected.status_code == 202
+    delivery_id = rejected.json()["delivery_id"]
     assert len(api.container.webhook_sender.calls) == before  # type: ignore[attr-defined]
     deliveries = api.client.get(f"/api/v1/webhooks/{endpoint_id}/deliveries", headers=api.h()).json()["items"]
+    assert delivery_id in {item["id"] for item in deliveries}
     with api.container.session() as session:
-        delivery = session.get(WebhookDelivery, uuid.UUID(deliveries[0]["id"]))
+        # FixedClock gives all deliveries the same timestamp; UUID tie-breaking is not request order.
+        delivery = session.get(WebhookDelivery, uuid.UUID(delivery_id))
         assert delivery is not None and delivery.last_error is not None
         assert delivery.last_error.startswith("signing secret unavailable")
 

@@ -1,0 +1,331 @@
+# Quality gates for every PR and every push to a non-main branch (IMPLEMENTATION_PLAN §2.4, ADR-0023).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches-ignore:
+      - main
+
+# Least privilege (ADR-0025): nothing by default, each job asks for what it needs. Actions are pinned to commit SHAs
+# where verified (Dependabot "github-actions" keeps the SHA + version comment current); see docs/SECURITY.md.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Lets CI stay green on the empty P0 skeleton: backend/frontend jobs run as soon as their projects exist.
+  detect:
+    name: Detect projects
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - id: detect
+        run: |
+          if [[ -f backend/pyproject.toml ]]; then echo "backend=true" >> "$GITHUB_OUTPUT"; else echo "backend=false" >> "$GITHUB_OUTPUT"; fi
+          if [[ -f frontend/package.json ]]; then echo "frontend=true" >> "$GITHUB_OUTPUT"; else echo "frontend=false" >> "$GITHUB_OUTPUT"; fi
+
+  backend:
+    name: Backend (Python 3.12)
+    needs: detect
+    if: needs.detect.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      APP_ENV: ci
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/pyproject.toml
+            backend/requirements.txt
+
+      # requirements.txt doubles as a constraints file, so tests run against exactly the versions that ship.
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -c requirements.txt -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check .
+
+      # Gate kept on purpose. The code was written without a formatter available, so the first PR after the review
+      # must contain the one-time `ruff format .` commit (docs/REVIEW.md "Remaining risks"); from then on this stays
+      # green.
+      - name: Ruff format
+        run: ruff format --check .
+
+      - name: Stdlib domain suite (100% line coverage of app/domain)
+        run: python tools/run_domain_tests.py --fail-under 100
+
+      - name: Security unit suite (100% line coverage of the security modules, ADR-0025)
+        run: python tools/run_security_tests.py --fail-under 100
+
+      # Known-vulnerable dependencies fail the build (PyPI advisory DB / OSV).
+      - name: Dependency audit (pip-audit)
+        run: |
+          pip install "pip-audit==2.9.0"
+          pip-audit --requirement requirements.txt --strict --progress-spinner off
+
+      - name: Mypy (strict)
+        run: mypy app function_app.py
+
+      - name: Forbid coverage pragmas (ADR-0023)
+        run: |
+          if grep -rn "pragma: no cover" app function_app.py; then
+            echo "::error::'pragma: no cover' is forbidden (ADR-0023)"
+            exit 1
+          fi
+
+      - name: Tests with 100% line + branch coverage
+        run: >-
+          pytest
+          --cov=app --cov=function_app --cov-branch
+          --cov-report=xml --cov-report=term-missing
+          --cov-fail-under=100
+
+      - name: Migrations round-trip (SQLite)
+        env:
+          DATABASE_URL: sqlite:///./ci-migrations.db
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: backend-coverage
+          path: backend/coverage.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  frontend:
+    name: Frontend (Node 22)
+    needs: detect
+    if: needs.detect.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package*.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      # Runtime dependencies with high/critical advisories fail the build (dev tooling is reported, not blocking).
+      - name: Dependency audit (npm audit)
+        run: |
+          npm audit --omit=dev --audit-level=high
+          npm audit --audit-level=critical || echo "::warning::critical advisory in a dev dependency"
+
+      - name: Forbid v-html and eval (ADR-0025)
+        run: |
+          if grep -rnE "v-html|innerHTML\s*=\s*[^'\"]|\beval\(|new Function\(" src --include=*.vue --include=*.ts | grep -v "innerHTML = ''"; then
+            echo "::error::v-html/innerHTML/eval are forbidden for user content (docs/SECURITY.md)"
+            exit 1
+          fi
+
+      - name: Locale files in sync
+        run: npm run check:locales
+
+      - name: Dependency-free lib tests (Node strip-types)
+        run: npm run test:lib-node
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Forbid v8 ignore comments (ADR-0023)
+        run: |
+          if grep -rnE "v8 ignore|c8 ignore" src; then
+            echo "::error::'v8 ignore' comments are forbidden (ADR-0023)"
+            exit 1
+          fi
+
+      - name: Unit tests with 100% coverage
+        run: npm run test:coverage
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  infra:
+    name: Infra (Bicep + scripts)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Bicep
+        run: |
+          az bicep install
+          az bicep version
+
+      - name: Build and lint main.bicep
+        run: |
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          az bicep lint --file infra/main.bicep
+
+      - name: Build and lint parameter files
+        run: |
+          for file in infra/env/*.bicepparam; do
+            echo "::group::${file}"
+            az bicep build-params --file "$file" --stdout > /dev/null
+            az bicep lint --file "$file"
+            echo "::endgroup::"
+          done
+
+      - name: Shell scripts
+        run: |
+          for file in infra/scripts/*.sh; do bash -n "$file"; done
+          shellcheck --severity=warning infra/scripts/*.sh
+
+  # Optional: what-if against dev for PRs from this repository. Enable with repository variable
+  # WHATIF_ENABLED=true and a GitHub Environment "dev-whatif" (see infra/README.md §5).
+  whatif:
+    name: What-if (dev)
+    needs: infra
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.WHATIF_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: dev-whatif
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SQL_ADMIN_GROUP_OBJECT_ID: ${{ vars.SQL_ADMIN_GROUP_OBJECT_ID }}
+      SQL_ADMIN_GROUP_NAME: ${{ vars.SQL_ADMIN_GROUP_NAME }}
+      AUTH_ISSUER: ${{ vars.AUTH_ISSUER }}
+      AUTH_AUDIENCE: ${{ vars.AUTH_AUDIENCE }}
+      AUTH_JWKS_URL: ${{ vars.AUTH_JWKS_URL }}
+      ALERT_EMAILS: ${{ vars.ALERT_EMAILS }}
+      CORS_EXTRA_ORIGINS: ${{ vars.CORS_EXTRA_ORIGINS }}
+      APP_BASE_URL: ${{ vars.APP_BASE_URL }}
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: What-if
+        run: |
+          az bicep install
+          {
+            echo '## Bicep what-if (dev)'
+            echo '```'
+            az deployment group what-if \
+              --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+              --template-file infra/main.bicep \
+              --parameters infra/env/dev.bicepparam \
+              --result-format FullResourcePayloads \
+              --no-pretty-print \
+              | jq -r '.changes[] | "\(.changeType)\t\(.resourceId)"'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Supply-chain and IaC security (ADR-0025): secret scanning over the full history, IaC/workflow misconfiguration
+  # scanning (Checkov; results go to code scanning, findings do not block until the baseline is triaged).
+  security:
+    name: Security scans
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # gitleaks CLI in its official container (the gitleaks GitHub Action needs a licence for organisations).
+      - name: Secret scanning (gitleaks)
+        run: |
+          docker run --rm -v "${PWD}:/repo" -w /repo ghcr.io/gitleaks/gitleaks:v8.24.0 \
+            git --redact --verbose --exit-code 1 --config /repo/.gitleaks.toml /repo
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: IaC and workflow scan (Checkov)
+        run: |
+          pip install "checkov>=3.2,<4"
+          checkov --directory infra --directory .github/workflows --framework bicep github_actions \
+            --output cli --output sarif --output-file-path console,checkov-results --soft-fail
+
+      - name: Upload Checkov results to code scanning
+        if: always() && hashFiles('checkov-results/results_sarif.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3 # TODO(ADR-0025): pin to the release commit SHA; Dependabot keeps pins current
+        with:
+          sarif_file: checkov-results/results_sarif.sarif
+          category: checkov
+
+  docs:
+    name: Docs links
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: lycheeverse/lychee-action@v2 # TODO(ADR-0025): pin to the release commit SHA; Dependabot keeps pins current
+        with:
+          args: --offline --no-progress README.md 'docs/**/*.md' infra/README.md
+          fail: true

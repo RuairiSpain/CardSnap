@@ -1,0 +1,168 @@
+# Build once, then promote the same artifacts dev -> test -> prod (README "Environments and deployment",
+# IMPLEMENTATION_PLAN §2.4). test and prod wait for the required reviewers configured on their GitHub Environments.
+name: CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Least privilege (ADR-0025): nothing by default; build reads the repo, deployments add OIDC (id-token) only.
+permissions: {}
+
+jobs:
+  build:
+    name: Build artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+      backend_placeholder: ${{ steps.backend.outputs.placeholder }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Version
+        id: version
+        run: echo "app_version=1.0.${GITHUB_RUN_NUMBER}+${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      # backend.zip = backend/ minus tests and local files, plus Linux x64 / CPython 3.12 dependencies in
+      # .python_packages (Flex Consumption runs it as-is: remote build is off).
+      - name: Package backend
+        id: backend
+        run: |
+          set -euo pipefail
+          mkdir -p dist/backend
+          if [[ -f backend/function_app.py && -f backend/requirements.txt ]]; then
+            rsync -a \
+              --exclude 'tests/' --exclude '.venv/' --exclude '__pycache__/' --exclude '.pytest_cache/' \
+              --exclude '.mypy_cache/' --exclude '.ruff_cache/' --exclude '.localblob/' --exclude '.python_packages/' \
+              --exclude '.env' --exclude 'local.settings.json' --exclude '*.db' --exclude '.coverage' \
+              --exclude 'coverage.xml' --exclude 'htmlcov/' \
+              backend/ dist/backend/
+            echo "placeholder=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::backend/function_app.py not found: deploying the placeholder API (infra/placeholder/backend)"
+            cp -R infra/placeholder/backend/. dist/backend/
+            echo "placeholder=true" >> "$GITHUB_OUTPUT"
+          fi
+          python -m pip install --upgrade pip pip-tools
+          # Full transitive lock with hashes, resolved for Linux x64 / CPython 3.12 (the Flex runtime) and shipped
+          # inside the package so every environment runs exactly the same dependency set.
+          pip-compile --quiet --generate-hashes --allow-unsafe \
+            --output-file dist/requirements.lock.txt dist/backend/requirements.txt
+          cp dist/requirements.lock.txt dist/backend/requirements.lock.txt
+          pip install --no-cache-dir --require-hashes --target dist/backend/.python_packages/lib/site-packages \
+            -r dist/requirements.lock.txt
+          (cd dist/backend && zip -qr ../backend.zip .)
+          ls -lh dist/backend.zip
+
+      - name: Detect frontend
+        id: frontend
+        run: |
+          if [[ -f frontend/package.json ]]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.frontend.outputs.present == 'true'
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package*.json
+
+      # frontend-dist.zip = `npm run build` output without config.json (written per environment at deploy, ADR-0012).
+      - name: Build frontend
+        run: |
+          set -euo pipefail
+          mkdir -p dist/frontend
+          if [[ "${{ steps.frontend.outputs.present }}" == "true" ]]; then
+            (cd frontend && npm ci)
+            (cd frontend && npm run build)
+            cp -R frontend/dist/. dist/frontend/
+          else
+            echo "::warning::frontend/package.json not found: deploying the placeholder site (infra/placeholder/frontend)"
+            cp -R infra/placeholder/frontend/. dist/frontend/
+          fi
+          rm -f dist/frontend/config.json
+          (cd dist/frontend && zip -qr ../frontend-dist.zip .)
+          ls -lh dist/frontend-dist.zip
+
+      # Software bill of materials for both deliverables (CycloneDX JSON), kept with the release artifacts.
+      - name: SBOM (CycloneDX)
+        run: |
+          set -euo pipefail
+          mkdir -p dist/sbom
+          python -m pip install --quiet "cyclonedx-bom>=5,<6"
+          cyclonedx-py requirements dist/requirements.lock.txt --output-format JSON --output-file dist/sbom/backend.cdx.json
+          if [[ -f frontend/package.json ]]; then
+            (cd frontend && npx --yes @cyclonedx/cyclonedx-npm@2 --omit dev --output-format JSON --output-file ../dist/sbom/frontend.cdx.json)
+          fi
+          ls -l dist/sbom
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom
+          path: dist/sbom/
+          if-no-files-found: error
+          retention-days: 90
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: backend-package
+          path: dist/backend.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: frontend-dist
+          path: dist/frontend-dist.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  deploy-dev:
+    name: dev
+    needs: build
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: dev
+      app_version: ${{ needs.build.outputs.app_version }}
+      backend_placeholder: ${{ needs.build.outputs.backend_placeholder == 'true' }}
+
+  # Only main is promoted beyond dev (a manual run from another branch stops after dev).
+  deploy-test:
+    name: test
+    needs: [build, deploy-dev]
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: test
+      app_version: ${{ needs.build.outputs.app_version }}
+      backend_placeholder: ${{ needs.build.outputs.backend_placeholder == 'true' }}
+
+  # prod is gated by the GitHub Environment "prod": required reviewers, "main" branch only, no self-review
+  # (infra/README.md §3.1). OIDC federated credentials are scoped to that environment, so no other job can deploy.
+  deploy-prod:
+    name: prod
+    needs: [build, deploy-test]
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: prod
+      app_version: ${{ needs.build.outputs.app_version }}
+      backend_placeholder: ${{ needs.build.outputs.backend_placeholder == 'true' }}

@@ -1,0 +1,291 @@
+# Reusable deployment of one environment (called by cd.yml). Each run:
+#   OIDC login -> Bicep what-if + deploy -> DB migrations + MI grant (temporary firewall rule) ->
+#   Function App (Flex) -> config.json + Static Web App -> smoke tests.
+# GitHub Environment protection rules (required reviewers, branch restrictions) gate the job.
+name: Deploy (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub Environment / Azure environment (dev | test | prod)
+        type: string
+        required: true
+      app_version:
+        description: Version reported by /api/v1/health
+        type: string
+        required: true
+      backend_placeholder:
+        description: The backend artifact is the placeholder app (skip migrations and API contract smoke tests)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ steps.urls.outputs.app_url }}
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      ENVIRONMENT_NAME: ${{ inputs.environment }}
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      # Read by readEnvironmentVariable() in infra/env/<env>.bicepparam.
+      APP_VERSION: ${{ inputs.app_version }}
+      SQL_ADMIN_GROUP_OBJECT_ID: ${{ vars.SQL_ADMIN_GROUP_OBJECT_ID }}
+      SQL_ADMIN_GROUP_NAME: ${{ vars.SQL_ADMIN_GROUP_NAME }}
+      AUTH_ISSUER: ${{ vars.AUTH_ISSUER }}
+      AUTH_AUDIENCE: ${{ vars.AUTH_AUDIENCE }}
+      AUTH_JWKS_URL: ${{ vars.AUTH_JWKS_URL }}
+      ALERT_EMAILS: ${{ vars.ALERT_EMAILS }}
+      CORS_EXTRA_ORIGINS: ${{ vars.CORS_EXTRA_ORIGINS }}
+      APP_BASE_URL: ${{ vars.APP_BASE_URL }}
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+      EMAIL_CUSTOM_DOMAIN: ${{ vars.EMAIL_CUSTOM_DOMAIN }}
+      EMAIL_USE_CUSTOM_DOMAIN: ${{ vars.EMAIL_USE_CUSTOM_DOMAIN }}
+      # Security options (ADR-0025/0026), read by infra/env/<env>.bicepparam.
+      ENABLE_PRIVATE_NETWORKING: ${{ vars.ENABLE_PRIVATE_NETWORKING }}
+      ENABLE_DEFENDER: ${{ vars.ENABLE_DEFENDER }}
+      PLATFORM_ADMIN_SUBJECTS: ${{ vars.PLATFORM_ADMIN_SUBJECTS }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          sparse-checkout: infra
+          persist-credentials: false
+
+      - name: Check environment variables
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          missing=()
+          for var in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID RESOURCE_GROUP \
+                     SQL_ADMIN_GROUP_OBJECT_ID SQL_ADMIN_GROUP_NAME AUTH_ISSUER AUTH_AUDIENCE AUTH_JWKS_URL; do
+            [[ -n "$(printenv "$var" || true)" ]] || missing+=("$var")
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::GitHub Environment '${ENVIRONMENT_NAME}' is missing vars: ${missing[*]} (see infra/README.md)"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: backend-package
+          path: artifacts
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: frontend-dist
+          path: artifacts
+
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Bicep
+        run: az bicep install
+
+      - name: Infrastructure what-if
+        run: |
+          {
+            echo "## What-if: ${ENVIRONMENT_NAME}"
+            echo '```'
+            az deployment group what-if \
+              --resource-group "$RESOURCE_GROUP" \
+              --template-file infra/main.bicep \
+              --parameters "infra/env/${ENVIRONMENT_NAME}.bicepparam" \
+              --result-format ResourceIdOnly
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy infrastructure
+        id: infra
+        run: |
+          set -euo pipefail
+          az deployment group create \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "cardsnap-${ENVIRONMENT_NAME}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --template-file infra/main.bicep \
+            --parameters "infra/env/${ENVIRONMENT_NAME}.bicepparam" \
+            --query properties.outputs -o json > deployment-outputs.json
+          out() { jq -r --arg k "$1" '.[$k].value' deployment-outputs.json; }
+          for key in functionAppName functionAppId functionAppHostname apiBaseUrl staticWebAppName \
+                     staticWebAppHostname appBaseUrl sqlServerName sqlServerFqdn sqlDatabaseName keyVaultName \
+                     storageBlobEndpoint privateNetworking; do
+            echo "${key}=$(out "$key")" >> "$GITHUB_OUTPUT"
+          done
+          conn="$(out appInsightsConnectionString)"
+          echo "::add-mask::${conn}"
+          echo "APPINSIGHTS_OUTPUT=${conn}" >> "$GITHUB_ENV"
+          jq 'del(.appInsightsConnectionString) | map_values(.value)' deployment-outputs.json
+          rm -f deployment-outputs.json
+
+      # WEBHOOK-SECRET-KEYS (AES-256-GCM keyring for webhook secrets at rest, ADR-0025) is generated once, inside the
+      # runner, and never printed. The app refuses to start in Azure without it. Rotation: infra/README.md §2.4.
+      - name: Ensure webhook encryption key
+        # With private networking the vault has no public endpoint; the key must exist before switching it on.
+        if: steps.infra.outputs.privateNetworking != 'true'
+        run: |
+          set -euo pipefail
+          vault="${{ steps.infra.outputs.keyVaultName }}"
+          for attempt in 1 2 3 4 5 6; do
+            if az keyvault secret show --vault-name "$vault" --name WEBHOOK-SECRET-KEYS --query id -o tsv >/dev/null 2>&1; then
+              echo "WEBHOOK-SECRET-KEYS present"
+              exit 0
+            fi
+            if key="$(openssl rand -base64 32)" && az keyvault secret set --vault-name "$vault" --name WEBHOOK-SECRET-KEYS \
+                 --value "k1:${key}" --content-type "kid:base64key list" --query id -o tsv >/dev/null 2>&1; then
+              echo "WEBHOOK-SECRET-KEYS created"
+              exit 0
+            fi
+            echo "Key Vault not writable yet (RBAC propagation or private network), retry ${attempt}/6"
+            sleep 20
+          done
+          echo "::error::Could not read or create WEBHOOK-SECRET-KEYS in ${vault}; create it manually (infra/README.md §2.4)"
+          exit 1
+
+      - name: URLs
+        id: urls
+        run: |
+          echo "app_url=${{ steps.infra.outputs.appBaseUrl }}" >> "$GITHUB_OUTPUT"
+          echo "api_url=${{ steps.infra.outputs.apiBaseUrl }}" >> "$GITHUB_OUTPUT"
+
+      # ---- Database (ADR-0017): temporary firewall rule -> wait for resume -> Alembic -> MI grant -> close rule
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install SQL tooling
+        run: |
+          bash infra/scripts/install-sql-tools.sh
+          python -m pip install --quiet pyodbc
+
+      - name: Open SQL firewall for this runner
+        id: firewall
+        run: |
+          set -euo pipefail
+          ip="$(curl -fsS --retry 3 https://api.ipify.org)"
+          rule="gh-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          az sql server firewall-rule create \
+            --resource-group "$RESOURCE_GROUP" \
+            --server "${{ steps.infra.outputs.sqlServerName }}" \
+            --name "$rule" --start-ip-address "$ip" --end-ip-address "$ip" -o none
+          echo "rule=${rule}" >> "$GITHUB_OUTPUT"
+          sleep 15
+
+      - name: Wait for the database (serverless resume)
+        run: >-
+          bash infra/scripts/sql-run.sh
+          -S "${{ steps.infra.outputs.sqlServerFqdn }}"
+          -d "${{ steps.infra.outputs.sqlDatabaseName }}"
+          -Q "SELECT 1"
+          --retries 10 --delay 20
+
+      - name: Run migrations (alembic upgrade head)
+        if: ${{ !inputs.backend_placeholder }}
+        env:
+          APP_ENV: ${{ inputs.environment }}
+          DATABASE_AUTH: entra_token
+          DATABASE_URL: mssql+pyodbc://@${{ steps.infra.outputs.sqlServerFqdn }}:1433/${{ steps.infra.outputs.sqlDatabaseName }}?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no
+        run: |
+          set -euo pipefail
+          mkdir -p backend-pkg
+          unzip -q artifacts/backend.zip -d backend-pkg
+          cd backend-pkg
+          # The exact dependencies that ship to Azure; DefaultAzureCredential uses the az CLI session.
+          export PYTHONPATH="${PWD}/.python_packages/lib/site-packages:${PWD}"
+          python -m alembic upgrade head
+
+      - name: Grant the Function managed identity database access
+        run: >-
+          bash infra/scripts/sql-grant-mi.sh
+          "${{ steps.infra.outputs.sqlServerFqdn }}"
+          "${{ steps.infra.outputs.sqlDatabaseName }}"
+          "${{ steps.infra.outputs.functionAppName }}"
+          "${{ steps.infra.outputs.functionAppId }}"
+
+      - name: Close SQL firewall
+        if: always() && steps.firewall.outputs.rule != ''
+        run: >-
+          az sql server firewall-rule delete
+          --resource-group "$RESOURCE_GROUP"
+          --server "${{ steps.infra.outputs.sqlServerName }}"
+          --name "${{ steps.firewall.outputs.rule }}"
+
+      # ---- Backend
+      - name: Deploy Function App (Flex Consumption)
+        uses: Azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1.5.7
+        with:
+          app-name: ${{ steps.infra.outputs.functionAppName }}
+          package: artifacts/backend.zip
+          sku: flexconsumption
+          remote-build: false
+
+      # ---- Frontend
+      - name: Prepare site with runtime config.json
+        env:
+          API_BASE_URL: ${{ steps.infra.outputs.apiBaseUrl }}
+          BLOB_ENDPOINT: ${{ steps.infra.outputs.storageBlobEndpoint }}
+          AUTH_MODE: entra
+          ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID }}
+          ENTRA_AUTHORITY: ${{ vars.ENTRA_AUTHORITY }}
+          ENTRA_KNOWN_AUTHORITY: ${{ vars.ENTRA_KNOWN_AUTHORITY }}
+          ENTRA_API_SCOPE: ${{ vars.ENTRA_API_SCOPE }}
+          APPINSIGHTS_CONNECTION_STRING_VAR: ${{ vars.APPINSIGHTS_CONNECTION_STRING }}
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          unzip -q artifacts/frontend-dist.zip -d site
+          export APPINSIGHTS_CONNECTION_STRING="${APPINSIGHTS_CONNECTION_STRING_VAR:-$APPINSIGHTS_OUTPUT}"
+          bash infra/scripts/generate-swa-config.sh site
+
+      - name: Get Static Web App deployment token
+        run: |
+          set -euo pipefail
+          token="$(az staticwebapp secrets list \
+            --name "${{ steps.infra.outputs.staticWebAppName }}" \
+            --resource-group "$RESOURCE_GROUP" \
+            --query properties.apiKey -o tsv)"
+          echo "::add-mask::${token}"
+          echo "SWA_DEPLOYMENT_TOKEN=${token}" >> "$GITHUB_ENV"
+
+      - name: Deploy Static Web App
+        uses: Azure/static-web-apps-deploy@1a947af9992250f3bc2e68ad0754c0b0c11566c9 # v1
+        with:
+          azure_static_web_apps_api_token: ${{ env.SWA_DEPLOYMENT_TOKEN }}
+          action: upload
+          app_location: site
+          output_location: ""
+          skip_app_build: true
+          skip_api_build: true
+
+      # ---- Verify
+      - name: Smoke tests
+        run: >-
+          bash infra/scripts/smoke-test.sh
+          "https://${{ steps.infra.outputs.functionAppHostname }}"
+          "https://${{ steps.infra.outputs.staticWebAppHostname }}"
+          "${ENVIRONMENT_NAME}"
+          ${{ inputs.backend_placeholder && '--placeholder' || '' }}
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "## ${ENVIRONMENT_NAME} deployed: ${APP_VERSION}"
+            echo "- App: ${{ steps.urls.outputs.app_url }}"
+            echo "- API: ${{ steps.urls.outputs.api_url }}"
+            echo "- Function App: ${{ steps.infra.outputs.functionAppName }}"
+            echo "- SQL: ${{ steps.infra.outputs.sqlServerFqdn }}/${{ steps.infra.outputs.sqlDatabaseName }}"
+          } >> "$GITHUB_STEP_SUMMARY"

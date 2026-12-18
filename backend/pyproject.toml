@@ -8,9 +8,9 @@ version = "0.1.0"
 description = "CardSnap Golf API, scan pipeline and timers (FastAPI on Azure Functions)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "fastapi>=0.115,<0.120",
+    "fastapi>=0.115,<0.169",
     "azure-functions>=1.21,<2",
-    "sqlalchemy>=2.0.36,<2.1",
+    "sqlalchemy>=2.0.36,<2.2",
     "alembic>=1.14,<2",
     "pydantic>=2.10,<3",
     "pydantic-settings>=2.7,<3",

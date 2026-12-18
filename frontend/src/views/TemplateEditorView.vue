@@ -283,9 +283,9 @@ onBeforeUnmount(() => {
             :grid="templates.selectedGrid"
             :tees="tees"
             :disabled="!templates.isDraft"
-            @role="(list, index, role) => templates.setRole((templates.selectedGrid as { id: string }).id, list, index, role)"
-            @shape="(l, p) => templates.setShape((templates.selectedGrid as { id: string }).id, l, p)"
-            @orientation="templates.flipOrientation((templates.selectedGrid as { id: string }).id)"
+            @role="(list, index, role) => templates.setRole(templates.selectedGrid!.id, list, index, role)"
+            @shape="(l, p) => templates.setShape(templates.selectedGrid!.id, l, p)"
+            @orientation="templates.flipOrientation(templates.selectedGrid!.id)"
             @remove="templates.removeSelected()"
           />
           <section v-else-if="templates.selectedField" class="panel" data-test="field-editor">

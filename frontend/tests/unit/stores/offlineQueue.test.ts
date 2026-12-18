@@ -4,21 +4,32 @@ import { ApiError } from '@/api/client'
 import { scansApi } from '@/api/endpoints/scans'
 import { uploadsApi } from '@/api/endpoints/uploads'
 import type { CaptureRecord, CaptureStore } from '@/lib/idb'
+import { useAuthStore } from '@/stores/auth'
 import { setCaptureStore, useOfflineQueueStore } from '@/stores/offlineQueue'
-import { makeSummary } from '../../fixtures'
+import { makeMe, makeSummary } from '../../fixtures'
 
 function memoryStore(): CaptureStore & { data: Map<string, CaptureRecord> } {
   const data = new Map<string, CaptureRecord>()
   return {
     data,
     put: vi.fn(async (r: CaptureRecord) => {
-      data.set(r.id, structuredClone({ ...r, blob: undefined }) as unknown as CaptureRecord)
-      data.get(r.id)!.blob = r.blob
+      data.set(r.id, {
+        ...r,
+        meta: { ...r.meta },
+        lastError: r.lastError ? { ...r.lastError } : null
+      })
     }),
-    get: vi.fn(async (id: string) => data.get(id)),
-    list: vi.fn(async () => [...data.values()].sort((a, b) => a.createdAt - b.createdAt)),
-    remove: vi.fn(async (id: string) => {
-      data.delete(id)
+    get: vi.fn(async (id: string, ownerId: string) => {
+      const record = data.get(id)
+      return record?.ownerId === ownerId ? record : undefined
+    }),
+    list: vi.fn(async (ownerId: string) =>
+      [...data.values()].filter((record) => record.ownerId === ownerId).sort((a, b) => a.createdAt - b.createdAt)
+    ),
+    remove: vi.fn(async (id: string, ownerId: string) => {
+      if (data.get(id)?.ownerId === ownerId) {
+        data.delete(id)
+      }
     })
   }
 }
@@ -28,6 +39,9 @@ let store: ReturnType<typeof memoryStore>
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  const auth = useAuthStore()
+  auth.authenticated = true
+  auth.me = makeMe({ id: 'owner-1' })
   store = memoryStore()
   setCaptureStore(store)
 })
@@ -50,6 +64,7 @@ async function enqueueTwo() {
 describe('offline queue', () => {
   it('enqueues captures with a client capture id', async () => {
     const queue = await enqueueTwo()
+    expect(queue.items.every((record) => record.ownerId === 'owner-1')).toBe(true)
     expect(queue.items).toHaveLength(2)
     expect(queue.items[0]?.id).toMatch(/^[0-9a-f-]{36}$/)
     expect(queue.pendingCount).toBe(2)
@@ -122,7 +137,10 @@ describe('offline queue', () => {
 
   it('retries a failed capture and removes captures', async () => {
     const queue = await enqueueTwo()
-    vi.spyOn(uploadsApi, 'uploadImage').mockRejectedValueOnce(new ApiError({ code: 'upload_failed', status: 500 })).mockRejectedValueOnce(new ApiError({ code: 'upload_failed', status: 500 }))
+    vi
+      .spyOn(uploadsApi, 'uploadImage')
+      .mockRejectedValueOnce(new ApiError({ code: 'upload_failed', status: 400 }))
+      .mockRejectedValueOnce(new ApiError({ code: 'upload_failed', status: 400 }))
     await queue.flush()
     expect(queue.failedCount).toBe(2)
     vi.mocked(uploadsApi.uploadImage).mockResolvedValue('u3')
@@ -141,5 +159,59 @@ describe('offline queue', () => {
     const queue = useOfflineQueueStore()
     await queue.load()
     expect(queue.items).toEqual([])
+  })
+
+  it('isolates retained queues when accounts switch on a shared browser', async () => {
+    const queue = await enqueueTwo()
+    expect(queue.items).toHaveLength(2)
+
+    const auth = useAuthStore()
+    auth.me = makeMe({ id: 'owner-2' })
+    await queue.load()
+    expect(queue.items).toEqual([])
+    const upload = vi.spyOn(uploadsApi, 'uploadImage').mockResolvedValue('upload-2')
+    expect(await queue.flush()).toEqual({ uploaded: 0, failed: 0 })
+    expect(upload).not.toHaveBeenCalled()
+    await expect(queue.enqueue({ clubId: 'club-1', blob: new Blob(['b']), width: 1, height: 1, meta: META })).resolves.toMatchObject({
+      ownerId: 'owner-2'
+    })
+    expect(queue.items.every((record) => record.ownerId === 'owner-2')).toBe(true)
+
+    auth.me = makeMe({ id: 'owner-1' })
+    await queue.load()
+    expect(queue.items).toHaveLength(2)
+    expect(queue.items.every((record) => record.ownerId === 'owner-1')).toBe(true)
+  })
+
+  it('clears the visible queue on logout without deleting its retained records', async () => {
+    const queue = await enqueueTwo()
+    const auth = useAuthStore()
+    auth.authenticated = false
+    auth.me = null
+    await queue.load()
+    expect(queue.items).toEqual([])
+    expect(store.data.size).toBe(2)
+    await expect(queue.enqueue({ clubId: 'club-1', blob: new Blob(), width: 1, height: 1, meta: META })).rejects.toThrow(
+      'authenticated owner'
+    )
+  })
+
+  it('stops an in-flight flush from continuing after the owner changes', async () => {
+    const queue = await enqueueTwo()
+    let finishUpload!: (id: string) => void
+    vi.spyOn(uploadsApi, 'uploadImage').mockReturnValue(
+      new Promise((resolve) => {
+        finishUpload = resolve
+      })
+    )
+    const create = vi.spyOn(scansApi, 'create').mockResolvedValue(makeSummary())
+    const flushing = queue.flush()
+    await vi.waitFor(() => expect(uploadsApi.uploadImage).toHaveBeenCalledTimes(1))
+    useAuthStore().me = makeMe({ id: 'owner-2' })
+    finishUpload('upload-1')
+
+    await expect(flushing).resolves.toEqual({ uploaded: 0, failed: 0 })
+    expect(create).not.toHaveBeenCalled()
+    expect(store.data.get(queue.items[0]!.id)?.status).toBe('pending')
   })
 })

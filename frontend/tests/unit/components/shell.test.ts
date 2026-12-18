@@ -227,7 +227,7 @@ describe('small widgets', () => {
     expect(w.find('[role="progressbar"]').attributes('aria-valuenow')).toBe('61')
     await w.setProps({ usage: makeUsage({ period: 'trial', used_cards: 2100, overage_cards: 100, cap_cards: null }) })
     expect(w.text()).toContain('trial total')
-    expect(w.find('[data-test="overage"]').text()).toContain('100 extra cards · €0.05 per extra card')
+    expect(w.find('[data-test="overage"]').text().replace(/\s+/g, ' ')).toContain('100 extra cards · €0.05 per extra card')
     expect(w.classes()).toContain('usage-meter--over')
     await w.setProps({ usage: makeUsage({ overage_cards: 1, overage_unit_amount: null }) })
     expect(w.find('[data-test="overage"]').text()).toBe('1 extra card')

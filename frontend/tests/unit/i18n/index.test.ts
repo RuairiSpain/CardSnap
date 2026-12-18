@@ -36,10 +36,10 @@ describe('i18n', () => {
   })
 
   it('keeps working when storage is unavailable', () => {
-    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const set = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
       throw new Error('denied')
     })
-    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    const get = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
       throw new Error('denied')
     })
     setLocale('es')

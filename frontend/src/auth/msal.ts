@@ -85,7 +85,7 @@ export function createMsalAuth(
     async logout() {
       await pca.logoutRedirect({ account: activeAccount() })
     },
-    async getAuthHeaders() {
+    async getAuthHeaders(): Promise<Record<string, string>> {
       const account = activeAccount()
       if (!account) {
         return {}

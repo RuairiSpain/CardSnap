@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.middleware import PayloadTooLargeError
+from app.api.middleware import API_CSP, SECURITY_HEADERS, PayloadTooLargeError
 from app.core.errors import AppError
 from app.core.logging import request_id_var
 
@@ -60,8 +60,23 @@ async def http_error_handler(request: Request, exc: Exception) -> JSONResponse:
 
 
 async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("unhandled error", exc_info=exc)
-    return envelope(500, "internal_error", "Internal server error")
+    # ServerErrorMiddleware runs outside user middleware, after its context and header wrappers unwind.
+    request_id = request.state.request_id
+    token = request_id_var.set(request_id)
+    try:
+        logger.exception("unhandled error", exc_info=exc)
+        headers = {key.decode(): value.decode() for key, value in SECURITY_HEADERS}
+        headers.update(
+            {
+                "X-Request-ID": request_id,
+                "Content-Security-Policy": API_CSP,
+                "Cache-Control": "no-store",
+                "Pragma": "no-cache",
+            }
+        )
+        return envelope(500, "internal_error", "Internal server error", headers=headers)
+    finally:
+        request_id_var.reset(token)
 
 
 def install(app: FastAPI) -> None:

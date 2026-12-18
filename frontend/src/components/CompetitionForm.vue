@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Competition, CompetitionWrite, Course, Division } from '../api/types'
 import { todayIso } from '../lib/format'
-import { parseHandicap } from '../lib/handicap'
+import { formatHandicap, parseHandicap } from '../lib/handicap'
 
 const props = defineProps<{
   initial: Competition | null
@@ -35,8 +35,8 @@ const divisions = ref<DivisionRow[]>(
   (props.initial?.divisions ?? []).map((d) => ({
     id: d.id,
     name: d.name,
-    min: String(d.min_handicap_index),
-    max: String(d.max_handicap_index)
+    min: formatHandicap(d.min_handicap_index),
+    max: formatHandicap(d.max_handicap_index)
   }))
 )
 const submitted = ref(false)

@@ -78,7 +78,7 @@ describe('request', () => {
   })
 
   it('sends auth, tenant and request-id headers with a JSON body', async () => {
-    const fetchImpl = vi.fn(async () => json({ ok: true }))
+    const fetchImpl = vi.fn<typeof fetch>(async () => json({ ok: true }))
     setup(fetchImpl)
     await expect(api.post('/scans', { a: 1 })).resolves.toEqual({ ok: true })
     const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit]
@@ -92,7 +92,7 @@ describe('request', () => {
   })
 
   it('supports public, user-scoped and explicit-club requests', async () => {
-    const fetchImpl = vi.fn(async () => json({}))
+    const fetchImpl = vi.fn<typeof fetch>(async () => json({}))
     setup(fetchImpl, null)
     await api.get('/meta/plans', { auth: false, tenant: false })
     let headers = (fetchImpl.mock.calls[0] as [string, RequestInit])[1].headers as Record<string, string>
@@ -115,7 +115,7 @@ describe('request', () => {
   })
 
   it('sends form data as-is', async () => {
-    const fetchImpl = vi.fn(async () => json({ created: 1 }))
+    const fetchImpl = vi.fn<typeof fetch>(async () => json({ created: 1 }))
     setup(fetchImpl)
     const form = new FormData()
     await api.post('/golfers/import', undefined, { form })

@@ -50,8 +50,10 @@ async function submit(body: CompetitionWrite): Promise<void> {
 }
 
 onMounted(async () => {
-  await load()
-  await list.run(() => courses.ensureLoaded())
+  await list.run(async () => {
+    await competitions.load()
+    await courses.ensureLoaded()
+  })
 })
 </script>
 

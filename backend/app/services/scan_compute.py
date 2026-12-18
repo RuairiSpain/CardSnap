@@ -227,15 +227,18 @@ class ScanComputer(Service):
                 band = confidence.band(score, thresholds)
             c.signals = signals
             if c.corrected:
+                c.original_band = band
                 c.confidence, c.band = 1.0, ConfidenceBand.GREEN
             else:
+                c.original_band = band
                 c.confidence, c.band = score, band
 
     def _score_card_cells(self, cells: Sequence[ScanCell], thresholds: confidence.Thresholds, weights: dict[str, float]) -> None:
         for c in cells:
+            score = confidence.score(c.signals or {}, weights)
+            band = confidence.band(score, thresholds)
             if c.corrected:
+                c.original_band = band
                 c.confidence, c.band = 1.0, ConfidenceBand.GREEN
                 continue
-            c.confidence = confidence.score(c.signals or {}, weights)
-            c.band = confidence.band(c.confidence, thresholds)
-
+            c.confidence, c.original_band, c.band = score, band, band

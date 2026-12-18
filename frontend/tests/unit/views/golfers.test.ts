@@ -74,7 +74,7 @@ describe('GolfersView', () => {
     const inputs = w.findAll('[data-test="golfer-create"] input')
     await inputs[0]!.setValue('Bo')
     await inputs[1]!.setValue(' 77 ')
-    await inputs[4]!.setValue(' bo@example.test ')
+    await w.find('[data-test="golfer-create"] input[type="email"]').setValue(' bo@example.test ')
     await w.find('[data-test="golfer-create"]').trigger('submit')
     await flushPromises()
     expect(create.mock.calls[2]?.[0]).toMatchObject({ membership_number: '77', email: 'bo@example.test' })

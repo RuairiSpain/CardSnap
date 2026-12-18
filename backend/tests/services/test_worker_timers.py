@@ -13,12 +13,12 @@ import sqlalchemy as sa
 from app import timers, worker
 from app.core.config import Settings
 from app.core.container import Container, Lazy, build_container, get_container, set_container
-from app.db.models import Scan, UploadIntent, UsageMonth, WebhookDelivery, WebhookEndpoint
+from app.db.models import OutboxMessage, Scan, UploadIntent, UsageMonth, WebhookDelivery, WebhookEndpoint
 from app.domain.enums import ScanStatus, WebhookDeliveryStatus
 from app.services import outbox
 from app.services.base import Actor
 from app.services.ports import OcrUnavailableError, VisionUnavailableError, WebhookJob
-from app.services.webhook_service import AUTO_DISABLE_AFTER, WebhookService
+from app.services.webhook_service import AUTO_DISABLE_AFTER, BACKOFF, WebhookService
 from tests.api.test_scans import PARS, setup_card_course
 from tests.conftest import NOW, Api, make_settings, truth_card
 
@@ -100,10 +100,10 @@ def test_webhook_retries_backoff_and_auto_disable(api: Api, sender: Any, clock: 
     endpoint_id = uuid.UUID(created["endpoint"]["id"])
     sender.error = TimeoutError("slow")
     api.client.post(f"/api/v1/webhooks/{endpoint_id}/test", headers=api.h())
-    queue = api.container.queue
     for attempt in range(2, 7):
-        job, delay = queue.delayed_webhooks.pop()  # type: ignore[attr-defined]
-        worker.handle_webhook_job(job.to_dict(), attempt, api.container)
+        clock.set(clock.now() + BACKOFF[attempt - 2])
+        assert timers.run_outbox_dispatch(container=api.container) == 1
+        api.container.flush_jobs()
     with api.container.session() as session:
         delivery = session.scalars(sa.select(WebhookDelivery)).one()
         assert delivery.status is WebhookDeliveryStatus.FAILED and delivery.attempts == 6 and "TimeoutError" in (delivery.last_error or "")
@@ -193,7 +193,8 @@ def test_container_wiring(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Non
     assert type(local.blobs).__name__ == "LocalBlobStore" and local.read_ttl == timedelta(minutes=10)
     azure_settings = make_settings(
         auth_mode="entra", ocr_backend="azure", vision_backend="azure_openai", billing_backend="stripe", email_backend="acs",
-        queue_backend="azure", blob_backend="azure", storage_connection_string="UseDevelopmentStorage=true",
+        queue_backend="azure", blob_backend="azure",
+        storage_connection_string="DefaultEndpointsProtocol=https;AccountName=testaccount;AccountKey=dGVzdA==",
     )
     built = build_container(azure_settings)
     assert type(built.blobs).__name__ == "AzureBlobStore" and type(built.queue).__name__ == "AzureJobQueue"
@@ -215,13 +216,37 @@ def test_lazy_builds_once() -> None:
     assert lazy.value == 42 and lazy.value == 42 and built == [1]
 
 
-def test_outbox_discards_on_rollback(api: Api) -> None:
+def test_outbox_rolls_back_with_transaction(api: Api) -> None:
     api.create_club()
     session = api.container.session_factory()
-    outbox.add_webhook_job(session, WebhookJob("d", "c"))
+    outbox.add_webhook_job(session, WebhookJob("d", api.club_id), now=NOW)
+    session.flush()
     session.rollback()
-    assert outbox._KEY not in session.info
+    assert session.scalars(sa.select(OutboxMessage)).all() == []
     session.close()
+
+
+def test_outbox_survives_queue_failure_and_dispatches_later(
+    api: Api, monkeypatch: pytest.MonkeyPatch, clock: Any
+) -> None:
+    api.create_club()
+    queue = api.container.queue
+    real_enqueue = queue.enqueue_scan  # type: ignore[attr-defined]
+    monkeypatch.setattr(queue, "enqueue_scan", lambda _job: (_ for _ in ()).throw(RuntimeError("queue down")))
+
+    registered = api.scan()
+    assert registered.status_code == 201, registered.text
+    with api.container.session() as session:
+        pending = session.scalars(sa.select(OutboxMessage)).one()
+        assert pending.kind == "scan" and pending.dispatched_at is None and pending.attempts == 1
+        assert "queue down" in (pending.last_error or "")
+
+    monkeypatch.setattr(queue, "enqueue_scan", real_enqueue)
+    clock.set(clock.now() + timedelta(seconds=2))
+    assert timers.run_outbox_dispatch(container=api.container) == 1
+    with api.container.session() as session:
+        sent = session.scalars(sa.select(OutboxMessage)).one()
+        assert sent.dispatched_at == clock.now() and sent.attempts == 2 and sent.last_error is None
 
 
 def test_function_app_triggers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -234,13 +259,15 @@ def test_function_app_triggers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(function_app, "handle_webhook_job", lambda msg, dequeue_count: calls.append(("hook", dequeue_count)))
     monkeypatch.setattr(function_app, "run_monthly_overage", lambda: calls.append(("overage", None)))
     monkeypatch.setattr(function_app, "run_retention_sweep", lambda: calls.append(("retention", None)))
+    monkeypatch.setattr(function_app, "run_outbox_dispatch", lambda: calls.append(("outbox", None)))
     functions = {f.get_function_name(): f.get_user_function() for f in function_app.app.get_functions()}
     message = SimpleNamespace(get_json=lambda: {"scan_id": "s"}, dequeue_count=3)
     functions["process_scan"](message)
     functions["deliver_webhook"](SimpleNamespace(get_json=lambda: {}, dequeue_count=None))
     functions["monthly_overage"](None)
     functions["retention_sweep"](None)
-    assert calls == [("scan", 3), ("hook", 1), ("overage", None), ("retention", None)]
+    functions["outbox_dispatch"](None)
+    assert calls == [("scan", 3), ("hook", 1), ("overage", None), ("retention", None), ("outbox", None)]
     set_container(None)
 
 

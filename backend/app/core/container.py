@@ -239,7 +239,7 @@ def build_container(settings: Settings, *, clock: Clock | None = None, **overrid
     container = Container(**parts)
     install_clock(container.session_factory, container.clock.now)
     install_append_only_guard(container.session_factory)
-    outbox.install(container.session_factory, container.queue)
+    outbox.install(container.session_factory, container.queue, container.clock.now)
     _wire_inline_queue(container)
     return container
 

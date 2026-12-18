@@ -65,10 +65,16 @@ class Service:
         )
 
     def enqueue_scan(self, scan_id: uuid.UUID, reason: str) -> None:
-        outbox.add_scan_job(self.session, ScanJob.make(scan_id, self.club_id, reason, self.now()))
+        now = self.now()
+        outbox.add_scan_job(self.session, ScanJob.make(scan_id, self.club_id, reason, now), now)
 
     def enqueue_webhook(self, delivery_id: uuid.UUID, delay: timedelta | None = None) -> None:
-        outbox.add_webhook_job(self.session, WebhookJob(str(delivery_id), str(self.club_id)), delay)
+        outbox.add_webhook_job(
+            self.session,
+            WebhookJob(str(delivery_id), str(self.club_id)),
+            delay,
+            self.now(),
+        )
 
     def other(self, cls: type[S]) -> S:
         """Another service sharing this unit of work and actor."""

@@ -22,8 +22,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table("users") as batch:
-        batch.add_column(sa.Column("is_platform_support", sa.Boolean, nullable=False, server_default=sa.false()))
+    op.add_column("users", sa.Column("is_platform_support", sa.Boolean, nullable=False, server_default=sa.false()))
     op.create_index("ix_clubs_country", "clubs", ["country"])
     op.create_index("ix_scans_created_at", "scans", ["created_at"])
     op.create_index("ix_scans_approved_at", "scans", ["approved_at"])

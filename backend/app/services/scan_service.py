@@ -434,4 +434,3 @@ class ScanService(Service):
         self.audit("scan.deleted", "scan", scan.id, {"status": scan.status.value})
         self.repo(Scan).delete(scan)
         self.session.flush()
-

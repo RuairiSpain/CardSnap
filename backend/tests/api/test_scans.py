@@ -5,7 +5,10 @@ from __future__ import annotations
 import uuid
 from datetime import timedelta
 
+import sqlalchemy as sa
+
 from app.core.clock import FixedClock
+from app.db.models import Correction
 from tests.conftest import NINE_HOLE_DEFINITION, STAFF, Api, ocr_card, truth_card
 
 PARS = ["4"] * 9
@@ -247,6 +250,54 @@ def test_player_and_meta_updates_reject_reprocess_delete(api: Api) -> None:
     assert api.client.delete(f"/api/v1/scans/{scan_id}", headers=api.h(STAFF)).status_code == 403
     assert api.client.delete(f"/api/v1/scans/{scan_id}", headers=api.h()).status_code == 204
     assert api.client.get(f"/api/v1/scans/{scan_id}", headers=api.h()).json()["error"]["code"] == "scan_not_found"
+
+
+def test_reprocess_preserves_reviewed_cells_and_correction_history(api: Api) -> None:
+    course_id, tee_id, _john, _ana = setup_card_course(api)
+    truth = truth_card([("John Smith", PARS, "36")])
+    scan_id = api.scan(truth=truth, course_id=course_id, tee_id=tee_id).json()["id"]
+    before = scan_detail(api, scan_id)
+    name = next(cell for cell in before["cells"] if cell["kind"] == "name")
+    edited = api.client.patch(
+        f"/api/v1/scans/{scan_id}/cells",
+        json={"edits": [{"cell_id": name["id"], "value": "John W Smith"}]},
+        headers=api.h(),
+    )
+    assert edited.status_code == 200, edited.text
+    with api.container.session() as session:
+        history = session.scalars(sa.select(Correction).where(Correction.scan_id == uuid.UUID(scan_id))).all()
+        assert len(history) == 1
+        original_history = (
+            history[0].previous_value,
+            history[0].new_value,
+            history[0].original_value,
+            history[0].original_confidence,
+            history[0].original_band,
+        )
+
+    assert api.client.post(
+        f"/api/v1/scans/{scan_id}/reject",
+        json={"reason": "other", "note": "retry extraction"},
+        headers=api.h(),
+    ).status_code == 200
+    assert api.client.post(f"/api/v1/scans/{scan_id}/reprocess", headers=api.h()).status_code == 202
+
+    after = scan_detail(api, scan_id)
+    corrected = next(cell for cell in after["cells"] if cell["id"] == name["id"])
+    assert corrected["value"] == "John W Smith"
+    assert corrected["original_value"] == "John Smith"
+    assert corrected["corrected"] is True
+    assert next(player for player in after["players"] if player["position"] == 1)["name_text"] == "John W Smith"
+    with api.container.session() as session:
+        history = session.scalars(sa.select(Correction).where(Correction.scan_id == uuid.UUID(scan_id))).all()
+        assert len(history) == 1
+        assert (
+            history[0].previous_value,
+            history[0].new_value,
+            history[0].original_value,
+            history[0].original_confidence,
+            history[0].original_band,
+        ) == original_history
 
 
 def test_scan_list_filters_and_pagination(api: Api) -> None:

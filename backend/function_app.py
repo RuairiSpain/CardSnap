@@ -10,7 +10,7 @@ from __future__ import annotations
 import azure.functions as func
 
 from app.main import create_app
-from app.timers import run_monthly_overage, run_platform_rollup, run_retention_sweep
+from app.timers import run_monthly_overage, run_outbox_dispatch, run_platform_rollup, run_retention_sweep
 from app.worker import handle_scan_job, handle_webhook_job
 
 app = func.AsgiFunctionApp(app=create_app(), http_auth_level=func.AuthLevel.ANONYMOUS)
@@ -39,3 +39,8 @@ def retention_sweep(timer: func.TimerRequest) -> None:
 @app.timer_trigger(arg_name="timer", schedule="0 15 1 * * *", run_on_startup=False)
 def platform_rollup(timer: func.TimerRequest) -> None:
     run_platform_rollup()
+
+
+@app.timer_trigger(arg_name="timer", schedule="0 * * * * *", run_on_startup=False)
+def outbox_dispatch(timer: func.TimerRequest) -> None:
+    run_outbox_dispatch()

@@ -133,7 +133,7 @@ onMounted(() => page.run(() => team.load()))
       <div v-if="team.lastInvite" class="alert alert--ok" role="status" data-test="invite-link">
         <p>{{ t('team.inviteSent', { email: team.lastInvite.invite.email }) }}</p>
         <code>{{ team.lastInvite.accept_url }}</code>
-        <button type="button" class="btn btn--small" data-test="copy-link" @click="copyLink((team.lastInvite as { accept_url: string }).accept_url)">
+        <button type="button" class="btn btn--small" data-test="copy-link" @click="copyLink(team.lastInvite.accept_url)">
           {{ t('team.copyLink') }}
         </button>
       </div>

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, toRaw } from 'vue'
 import { isApiError } from '../api/client'
 import { templatesApi } from '../api/endpoints/templates'
 import { uploadsApi } from '../api/endpoints/uploads'
@@ -70,8 +70,8 @@ export const useTemplatesStore = defineStore('templates', () => {
 
   function adopt(next: Template): void {
     template.value = next
-    definition.value = structuredClone(next.definition)
-    history.value = createHistory(next.definition)
+    definition.value = structuredClone(toRaw(next.definition))
+    history.value = createHistory(toRaw(next.definition))
     historyVersion.value++
     serverErrors.value = []
     saveState.value = 'idle'
@@ -120,7 +120,7 @@ export const useTemplatesStore = defineStore('templates', () => {
   }
 
   function mutate(fn: (draft: TemplateDefinition) => void): void {
-    const draft = structuredClone(definition.value)
+    const draft = structuredClone(toRaw(definition.value))
     fn(draft)
     commit(draft)
   }
@@ -148,7 +148,7 @@ export const useTemplatesStore = defineStore('templates', () => {
   function addGrid(box: Box, lineCount: number, positionCount: number): string {
     const id = nextId('g', definition.value.grids.map((g) => g.id))
     mutate((d) => {
-      d.grids.push(makeGrid(id, box, lineCount, positionCount))
+      d.grids.push(makeGrid(id, { ...box }, lineCount, positionCount))
     })
     selection.value = { kind: 'grid', id }
     tool.value = 'select'
@@ -158,7 +158,7 @@ export const useTemplatesStore = defineStore('templates', () => {
   function addField(box: Box, type: FieldType, key: string): string {
     const id = nextId('f', definition.value.fields.map((f) => f.id))
     mutate((d) => {
-      d.fields.push({ id, key, type, box })
+      d.fields.push({ id, key, type, box: { ...box } })
     })
     selection.value = { kind: 'field', id }
     tool.value = 'select'
@@ -173,12 +173,14 @@ export const useTemplatesStore = defineStore('templates', () => {
 
   function updateField(id: string, patch: Partial<Omit<TemplateField, 'id'>>): void {
     mutate((d) => {
-      d.fields = d.fields.map((f) => (f.id === id ? { ...f, ...patch } : f))
+      d.fields = d.fields.map((f) =>
+        f.id === id ? { ...f, ...patch, box: { ...(patch.box ?? f.box) } } : f
+      )
     })
   }
 
   function setGridBox(id: string, box: Box): void {
-    updateGrid(id, (g) => ({ ...g, box }))
+    updateGrid(id, (g) => ({ ...g, box: { ...box } }))
   }
 
   function dragDivider(id: string, axis: 'row' | 'col', index: number, value: number): void {

@@ -1,10 +1,11 @@
 // NFR-9: every locale must have exactly the keys of en.json (and matching plural forms).
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const LOCALES = ['en', 'es', 'fr', 'de', 'it', 'pt', 'nl', 'sv']
-const dir = fileURLToPath(new URL('../../../src/i18n/locales/', import.meta.url))
+const catalogues = import.meta.glob<Record<string, unknown>>('../../../src/i18n/locales/*.json', {
+  eager: true,
+  import: 'default'
+})
 
 function flatten(obj: Record<string, unknown>, prefix = '', out: Record<string, string> = {}): Record<string, string> {
   for (const [key, value] of Object.entries(obj)) {
@@ -19,7 +20,11 @@ function flatten(obj: Record<string, unknown>, prefix = '', out: Record<string, 
 }
 
 function load(locale: string): Record<string, string> {
-  return flatten(JSON.parse(readFileSync(`${dir}${locale}.json`, 'utf8')) as Record<string, unknown>)
+  const catalogue = catalogues[`../../../src/i18n/locales/${locale}.json`]
+  if (!catalogue) {
+    throw new Error(`Missing locale: ${locale}`)
+  }
+  return flatten(catalogue)
 }
 
 describe('locale files', () => {

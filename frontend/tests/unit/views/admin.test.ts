@@ -353,7 +353,7 @@ describe('IntegrationsView', () => {
       .mockRejectedValueOnce(new Error('x'))
       .mockResolvedValue({
         items: [
-          { id: 'd1', event_type: 'scan.approved', status: 'delivered', attempts: 1, last_status_code: 200, created_at: '2026-05-01T00:00:00Z', next_attempt_at: null },
+          { id: 'd1', event_type: 'scan.approved', status: 'succeeded', attempts: 1, last_status_code: 200, created_at: '2026-05-01T00:00:00Z', next_attempt_at: null },
           { id: 'd2', event_type: 'scan.rejected', status: 'failed', attempts: 3, last_status_code: null, created_at: '2026-05-01T00:00:00Z', next_attempt_at: null }
         ],
         next_cursor: null

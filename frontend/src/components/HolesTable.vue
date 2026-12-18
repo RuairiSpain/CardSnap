@@ -8,11 +8,11 @@ const props = defineProps<{ holes: CourseHole[]; holesCount: number; editable: b
 const emit = defineEmits<{ save: [holes: CourseHole[]] }>()
 const { t } = useI18n()
 
-const rows = ref<CourseHole[]>(structuredClone(props.holes))
+const rows = ref<CourseHole[]>(props.holes.map((hole) => ({ ...hole })))
 watch(
   () => props.holes,
   (holes) => {
-    rows.value = structuredClone(holes)
+    rows.value = holes.map((hole) => ({ ...hole }))
   }
 )
 

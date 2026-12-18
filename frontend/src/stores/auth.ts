@@ -12,6 +12,8 @@ export const useAuthStore = defineStore('auth', () => {
   const loadError = ref<unknown>(null)
 
   const isPlatformAdmin = computed(() => me.value?.is_platform_admin === true)
+  /** Stable, server-provided identity used to partition device-local private data. */
+  const ownerId = computed(() => (authenticated.value ? me.value?.id ?? null : null))
   /** Admins and read-only support staff may open the platform dashboard and feedback inbox (server-enforced). */
   const platformRole = computed(() => me.value?.platform_role ?? (isPlatformAdmin.value ? 'admin' : null))
   const isPlatformStaff = computed(() => platformRole.value === 'admin' || platformRole.value === 'support')
@@ -79,6 +81,7 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     me,
     authenticated,
+    ownerId,
     ready,
     loadError,
     isPlatformAdmin,

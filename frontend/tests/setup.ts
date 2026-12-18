@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto'
 import { config } from '@vue/test-utils'
 import { afterEach, beforeEach } from 'vitest'
 import { defineComponent, h } from 'vue'
+import { Storage } from 'happy-dom'
 import { i18n, setLocale } from '@/i18n'
 
 /** Konva stand-ins: render a div carrying the config; listeners fall through so tests can $emit Konva events. */
@@ -28,8 +29,15 @@ export const KonvaStubs = {
 config.global.plugins = [i18n]
 config.global.stubs = { ...KonvaStubs }
 
+// Node's Web Storage globals must not shadow the per-test browser storage.
+Object.defineProperties(globalThis, {
+  localStorage: { configurable: true, value: new Storage() },
+  sessionStorage: { configurable: true, value: new Storage() }
+})
+
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
   setLocale('en')
 })
 

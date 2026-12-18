@@ -163,8 +163,8 @@ class Api:
         )
         assert res.status_code == 200, res.text
 
-    def course(self, holes: int = 9) -> tuple[str, str]:
-        res = self.client.post("/api/v1/courses", json={"name": "Championship", "holes_count": holes}, headers=self.h())
+    def course(self, holes: int = 9, email: str = OWNER) -> tuple[str, str]:
+        res = self.client.post("/api/v1/courses", json={"name": "Championship", "holes_count": holes}, headers=self.h(email))
         assert res.status_code == 201, res.text
         course_id = res.json()["id"]
         tee = self.client.post(
@@ -178,7 +178,7 @@ class Api:
                 "length_unit": "yards",
                 "holes": [{"number": n, "length": 350} for n in range(1, holes + 1)],
             },
-            headers=self.h(),
+            headers=self.h(email),
         )
         assert tee.status_code == 201, tee.text
         return course_id, tee.json()["id"]

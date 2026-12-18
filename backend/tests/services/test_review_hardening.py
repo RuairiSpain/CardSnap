@@ -242,7 +242,7 @@ def test_cross_tenant_ids_are_404_everywhere(api: Api) -> None:
         res = getattr(api.client, method)(path, **kwargs)
         assert res.status_code == 404, (method, path, res.text)
     # Ids from another club in request bodies are rejected as well.
-    own_course, _own_tee = rival.course(9)
+    own_course, _own_tee = rival.course(9, email="rival@club.test")
     foreign_tee = api.client.post(
         "/api/v1/competitions",
         json={"name": "X", "played_on": "2026-05-10", "course_id": own_course, "tee_ids": [tee_id], "format": "stroke"},

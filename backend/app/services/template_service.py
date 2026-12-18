@@ -179,4 +179,3 @@ class TemplateService(Service):
         self.audit("template.deleted", "template", template.id, {"version": template.version})
         self.repo(Template).delete(template)
         self.session.flush()
-

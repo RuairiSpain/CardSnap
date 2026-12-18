@@ -139,7 +139,7 @@ describe('CompetitionDetailView', () => {
   it('reopens closed competitions and deletes empty ones', async () => {
     const { w, store, ctx } = await mountDetail(makeCompetition({ status: 'closed', entries_count: 0 }))
     expect(w.find('[data-test="pending-scans"]').exists()).toBe(false)
-    expect(w.find('.tabs').exists()).toBe(false)
+    expect(w.find('[data-test="division-all"]').exists()).toBe(false)
     const transition = vi.spyOn(store, 'transition').mockResolvedValue(undefined)
     await w.find('[data-test="reopen"]').trigger('click')
     expect(transition).toHaveBeenCalledWith('reopen')

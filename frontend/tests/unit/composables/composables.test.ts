@@ -69,7 +69,7 @@ describe('useCamera', () => {
 
   it('starts the rear camera and stops tracks on unmount', async () => {
     const stop = vi.fn()
-    const stream = { getTracks: () => [{ stop }] }
+    const stream = Object.assign(new MediaStream(), { getTracks: () => [{ stop }] })
     const getUserMedia = vi.fn(async () => stream)
     mockMedia(getUserMedia)
     const { result, unmount } = withSetup(() => useCamera())
@@ -132,7 +132,7 @@ describe('useImageQuality', () => {
 })
 
 describe('useKeyboardGrid', () => {
-  function setup(navigable = () => true) {
+  function setup(navigable: (pos: { row: number; col: number }) => boolean = () => true) {
     const onMove = vi.fn()
     const onEscape = vi.fn()
     const grid = useKeyboardGrid({ rows: ref(2), cols: ref(3), isNavigable: navigable, onMove, onEscape })

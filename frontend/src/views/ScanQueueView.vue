@@ -43,8 +43,8 @@ function reset(): void {
 }
 
 onMounted(async () => {
-  await search()
   await run(async () => {
+    await scans.load()
     await Promise.all([courses.ensureLoaded(), scans.loadCounts()])
     competitions.value = await competitionsStore.openCompetitions()
   })

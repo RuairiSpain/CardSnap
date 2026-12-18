@@ -232,6 +232,7 @@ describe('TemplateEditorView', () => {
     canvas.vm.$emit('move', 'grid', gridId, { x: 0.2, y: 0.2, w: 0.5, h: 0.3 })
     expect(store.definition.grids[0]!.box.x).toBe(0.2)
     const drag = vi.spyOn(store, 'dragDivider')
+    await nextTick()
     canvas.vm.$emit('divider', gridId, 'row', 0, 0.3)
     expect(drag).toHaveBeenCalled()
     roleEditor.vm.$emit('remove')

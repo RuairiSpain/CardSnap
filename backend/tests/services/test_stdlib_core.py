@@ -239,6 +239,9 @@ def test_configure_logging_and_azure_monitor() -> None:
 
     root = logging.getLogger()
     before = list(root.handlers)
+    level = root.level
+    for handler in before:
+        root.removeHandler(handler)
     calls: list[str] = []
     fake = types.ModuleType("azure.monitor.opentelemetry")
     fake.configure_azure_monitor = lambda connection_string: calls.append(connection_string)  # type: ignore[attr-defined]
@@ -256,6 +259,10 @@ def test_configure_logging_and_azure_monitor() -> None:
         for handler in root.handlers[:]:
             if handler not in before:
                 root.removeHandler(handler)
+                handler.close()
+        for handler in before:
+            root.addHandler(handler)
+        root.setLevel(level)
         for name, module in saved.items():
             if module is None:
                 sys.modules.pop(name, None)

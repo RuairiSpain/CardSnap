@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
@@ -19,8 +20,8 @@ OPS = "ops@cardsnap.test"
 SUPPORT = "support@cardsnap.test"
 
 
-def _approved(api: Api) -> str:
-    res = api.scan(truth=truth_card([("John Smith", ["4"] * 9, None)]))
+def _approved(api: Api, course_id: str, tee_id: str) -> str:
+    res = api.scan(truth=truth_card([("John Smith", ["4"] * 9, None)]), course_id=course_id, tee_id=tee_id)
     assert res.status_code == 201, res.text
     scan_id: str = res.json()["id"]
     assert api.client.post(f"/api/v1/scans/{scan_id}/approve", json={}, headers=api.h()).status_code == 200
@@ -58,7 +59,8 @@ def test_access_roles(api: Api, container: Container) -> None:
     assert me["platform_role"] == "admin" and me["is_platform_admin"] is True
 
 
-def test_summary_regions_country_club(api: Api) -> None:
+def test_summary_regions_country_club(api: Api, clock: FixedClock) -> None:
+    clock.set(datetime.now(UTC))
     club_id = api.create_club()  # country "es" -> Europe
     ops = hdr(OPS, platform=True)
     api.course(9)
@@ -95,7 +97,7 @@ def test_summary_regions_country_club(api: Api) -> None:
     assert club["feedback"][0]["rating"] == 5 and club["feedback"][0]["admin_note"] is None
     assert len(club["series"]) == 3
     with api.container.session() as session:
-        access = session.scalars(sa.select(AuditLog).where(AuditLog.action == "platform_admin_access", AuditLog.club_id == club_id)).all()
+        access = session.scalars(sa.select(AuditLog).where(AuditLog.action == "platform_admin_access", AuditLog.club_id == uuid.UUID(club_id))).all()
     assert any(a.data["path"].endswith("/admin/dashboard/clubs/{club_id}") for a in access)
     missing = api.client.get("/api/v1/admin/dashboard/clubs/00000000-0000-0000-0000-000000000000", headers=ops)
     assert missing.json()["error"]["code"] == "club_not_found"
@@ -104,14 +106,15 @@ def test_summary_regions_country_club(api: Api) -> None:
 
 
 def test_timeseries_and_rollup_match_live(api: Api, clock: FixedClock) -> None:
-    setup_card_course(api)
-    _approved(api)
+    clock.set(datetime.now(UTC))
+    course_id, tee_id, _john, _ana = setup_card_course(api)
+    _approved(api, course_id, tee_id)
     ops = hdr(OPS, platform=True)
     real = _real_range()
     live = api.client.get("/api/v1/admin/dashboard/timeseries", params={**real, "granularity": "day"}, headers=ops).json()
     assert sum(p["cards"] for p in live["points"]) == 1 and sum(p["new_clubs"] for p in live["points"]) == 1
     approvals = api.client.get(
-        "/api/v1/admin/dashboard/timeseries", params={"from": NOW.date().isoformat(), "to": NOW.date().isoformat()}, headers=ops
+        "/api/v1/admin/dashboard/timeseries", params={"from": clock.now().date().isoformat(), "to": clock.now().date().isoformat()}, headers=ops
     ).json()
     assert approvals["points"][0]["approved"] == 1
     monthly = api.client.get("/api/v1/admin/dashboard/timeseries", params={**real, "granularity": "month"}, headers=ops).json()

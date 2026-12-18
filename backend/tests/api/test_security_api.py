@@ -16,13 +16,19 @@ from fastapi.routing import APIRoute
 from PIL import Image
 
 from app.api.deps import CurrentUserDep, PlatformDep
-from app.api.route_security import PUBLIC_ROUTES, assert_routes_protected, is_authenticated, normalized_path, route_violations
+from app.api.route_security import (
+    PUBLIC_ROUTES,
+    assert_routes_protected,
+    is_authenticated,
+    normalized_path,
+    route_violations,
+)
 from app.core.container import build_container
 from app.core.errors import AppError
 from app.core.secret_box import is_sealed
 from app.core.webhook_signing import verify_signature
-from app.db.models import AuditLog, UsageEvent, UsageMonth, WebhookEndpoint
-from app.domain.enums import UsageEventKind
+from app.db.models import AuditLog, Scan, UploadIntent, UsageEvent, UsageMonth, WebhookDelivery, WebhookEndpoint
+from app.domain.enums import ScanStatus, UsageEventKind
 from app.main import create_app
 from app.services.base import Actor
 from app.services.usage_service import UsageService
@@ -142,6 +148,8 @@ def test_unhandled_errors_do_not_leak_details(client, monkeypatch) -> None:  # t
         "request_id": res.headers["x-request-id"],
     }
     assert "hunter2" not in res.text
+    assert res.headers["cache-control"] == "no-store"
+    assert res.headers["x-content-type-options"] == "nosniff"
 
 
 # --- authorisation failures ----------------------------------------------------------------------------------
@@ -224,7 +232,7 @@ def test_webhook_secrets_are_sealed_at_rest_and_shown_once(api: Api) -> None:
         assert stored is not None and is_sealed(stored.secret) and secret not in stored.secret
     assert "secret" not in api.client.get("/api/v1/webhooks", headers=api.h()).json()["items"][0]
     api.client.post(f"/api/v1/webhooks/{endpoint_id}/test", headers=api.h())
-    url, body, headers = api.container.webhook_sender.calls[-1]  # type: ignore[attr-defined]
+    _url, body, headers = api.container.webhook_sender.calls[-1]  # type: ignore[attr-defined]
     now = int(api.container.clock.now().timestamp())
     assert headers["X-CardSnap-Timestamp"] == str(now)
     assert verify_signature(secret, headers["X-CardSnap-Signature"], body, now)
@@ -241,7 +249,10 @@ def test_webhook_secrets_are_sealed_at_rest_and_shown_once(api: Api) -> None:
     api.client.post(f"/api/v1/webhooks/{endpoint_id}/test", headers=api.h())
     assert len(api.container.webhook_sender.calls) == before  # type: ignore[attr-defined]
     deliveries = api.client.get(f"/api/v1/webhooks/{endpoint_id}/deliveries", headers=api.h()).json()["items"]
-    assert deliveries[0]["last_error"].startswith("signing secret unavailable")
+    with api.container.session() as session:
+        delivery = session.get(WebhookDelivery, uuid.UUID(deliveries[0]["id"]))
+        assert delivery is not None and delivery.last_error is not None
+        assert delivery.last_error.startswith("signing secret unavailable")
 
 
 def test_webhook_urls_cannot_target_internal_services(api: Api) -> None:
@@ -302,14 +313,27 @@ def test_usage_reservation_is_decided_under_the_lock(api: Api) -> None:
 def test_usage_reservation_uses_relative_updates(api: Api) -> None:
     api.create_club()
     api.upgrade("starter")
+    upload = api.upload()
     session, usage, club_id = _usage(api)
     try:
+        intent = session.get(UploadIntent, uuid.UUID(upload["upload_id"]))
+        assert intent is not None
+        scan = Scan(
+            club_id=club_id,
+            upload_id=intent.id,
+            status=ScanStatus.UPLOADED,
+            blob_path=intent.blob_path,
+            content_type=intent.content_type,
+            uploaded_by_user_id=intent.created_by_user_id,
+        )
+        session.add(scan)
+        session.flush()
         stale, plan, _sub, _used = usage.check()
         assert not stale.is_overage
         period = usage.current_period(plan)
         session.add(UsageEvent(club_id=club_id, kind=UsageEventKind.SCAN, quantity=250, period=period, plan_code=plan.code))
         session.flush()
-        event = usage.record_scan(uuid.uuid4(), stale, plan)
+        event = usage.record_scan(scan.id, stale, plan)
         assert event.is_overage is True  # binding decision taken under the lock, not the stale one
         month = session.scalars(sa.select(UsageMonth).where(UsageMonth.period == period)).one()
         assert (month.used_cards, month.overage_cards) == (1, 1)

@@ -245,4 +245,3 @@ def _invoice_month(session: Session, container: Container, month_id: uuid.UUID, 
     month.overage_invoiced_at = now
     session.flush()
     return True
-

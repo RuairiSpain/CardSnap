@@ -138,7 +138,9 @@ def test_http_webhook_sender(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(204 if request.url.path == "/hook" else 500, content=bodies[request.url.path])
+        return httpx.Response(
+            204 if request.url.path == "/hook" else 500, stream=httpx.ByteStream(bodies[request.url.path])
+        )
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     sender = HttpWebhookSender(client, resolver=public_resolver)
@@ -151,8 +153,9 @@ def test_http_webhook_sender(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sender.post("https://hooks.example.com:8443/big?a=1", b"{}", {}, 10.0) == 500
     assert str(seen[1].url) == "https://93.184.216.34:8443/big?a=1" and seen[1].headers["host"] == "hooks.example.com:8443"
     ticks = iter([0.0, 100.0])
-    monkeypatch.setattr("app.adapters.http_webhook_sender.monotonic", lambda: next(ticks))
-    assert sender.post("https://hooks.example.com/slow", b"{}", {}, 1.0) == 500
+    with monkeypatch.context() as slow_clock:
+        slow_clock.setattr("app.adapters.http_webhook_sender.monotonic", lambda: next(ticks))
+        assert sender.post("https://hooks.example.com/slow", b"{}", {}, 1.0) == 500
 
     def v6(host: str, port: int, **_: object) -> list[tuple[object, ...]]:
         return [(10, 1, 6, "", ("2606:4700:4700::1111", port, 0, 0))]

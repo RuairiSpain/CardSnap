@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from app.core.container import Container, get_container
-from app.services import billing_service, platform_dashboard_service, retention_service
+from app.services import billing_service, outbox, platform_dashboard_service, retention_service
 
 
 def run_monthly_overage(now: datetime | None = None, container: Container | None = None) -> list[str]:
@@ -22,3 +22,9 @@ def run_platform_rollup(now: datetime | None = None, container: Container | None
     """Nightly rollup of the last completed UTC days into platform_daily_stats (ADR-0027)."""
     container = container or get_container()
     return platform_dashboard_service.run_rollup(container, now or container.clock.now())
+
+
+def run_outbox_dispatch(now: datetime | None = None, container: Container | None = None) -> int:
+    """Publish due durable outbox messages left after a queue failure or process restart."""
+    container = container or get_container()
+    return outbox.dispatch_pending(container.session_factory, container.queue, now or container.clock.now())

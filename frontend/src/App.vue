@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from './components/AppShell.vue'
 import { useOnline } from './composables/useOnline'
@@ -24,7 +24,21 @@ async function flushQueue(): Promise<void> {
 
 useOnline(() => void flushQueue())
 
+watch(
+  () => auth.ownerId,
+  async () => {
+    try {
+      await queue.load()
+    } catch {
+      queue.items = []
+    }
+    await flushQueue()
+  }
+)
+
 onMounted(async () => {
+  // Queued records survive logout. Only the current owner's records are loaded
+  // and legacy unowned (pre-v2) records remain quarantined from every account.
   try {
     await queue.load()
   } catch {

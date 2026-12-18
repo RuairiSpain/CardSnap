@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { TemplateDefinition } from '@/api/types'
+import type { CompetitionWrite, TeeWrite, TemplateDefinition } from '@/api/types'
 import AccuracyReport from '@/components/AccuracyReport.vue'
 import BoxEditor from '@/components/BoxEditor.vue'
 import CompetitionForm from '@/components/CompetitionForm.vue'
@@ -87,7 +87,7 @@ describe('TemplateCanvas', () => {
   it('draws a new box with the grid tool and ignores tiny drags', async () => {
     const w = mountCanvas({ tool: 'grid', selection: null })
     await flushPromises()
-    const vm = w.vm as unknown as Record<string, (e: unknown) => void>
+    const vm = w.vm as unknown as Record<'onMouseDown' | 'onMouseMove' | 'onMouseUp', (e: unknown) => void>
     vm.onMouseDown({ target: node(0, 0, { x: 100, y: 50 }), evt: {} })
     vm.onMouseMove({ target: node(0, 0, { x: 600, y: 300 }), evt: {} })
     await flushPromises()
@@ -108,7 +108,7 @@ describe('TemplateCanvas', () => {
   it('deselects on empty-stage clicks and ignores clicks when disabled or panning', async () => {
     const w = mountCanvas()
     await flushPromises()
-    const vm = w.vm as unknown as Record<string, (e: unknown) => void>
+    const vm = w.vm as unknown as Record<'onMouseDown' | 'onMouseUp', (e: unknown) => void>
     const stage = node()
     vm.onMouseDown({ target: stage, evt: {} })
     expect(w.emitted('select')?.[0]).toEqual([null])
@@ -136,7 +136,7 @@ describe('TemplateCanvas', () => {
   it('zooms with the wheel and buttons, pans and resets', async () => {
     const w = mountCanvas()
     await flushPromises()
-    const vm = w.vm as unknown as Record<string, (e: unknown) => void> & { zoom: number; offset: { x: number; y: number } }
+    const vm = w.vm as unknown as Record<'onWheel' | 'onStageDragEnd', (e: unknown) => void> & { zoom: number; offset: { x: number; y: number } }
     let prevented = false
     vm.onWheel({ target: node(), evt: { deltaY: -1, preventDefault: () => (prevented = true) } })
     expect(prevented).toBe(true)
@@ -345,7 +345,7 @@ describe('TeeEditor', () => {
     await inputs[2]!.setValue('36.2')
     await inputs[3]!.setValue('abc')
     await w.find('form').trigger('submit')
-    const saved = w.emitted('save')?.[0]?.[0] as Record<string, unknown>
+    const saved = w.emitted('save')?.[0]?.[0] as TeeWrite
     expect(saved.front9_course_rating).toBe(36.2)
     expect(saved.front9_slope_rating).toBeNull()
     await w.find('[data-test="tee-delete"]').trigger('click')
@@ -430,7 +430,7 @@ describe('CompetitionForm', () => {
     await divInputs[1]!.setValue('+2.0')
     await divInputs[2]!.setValue('18')
     await w.find('form').trigger('submit')
-    const body = w.emitted('submit')?.[0]?.[0] as Record<string, unknown>
+    const body = w.emitted('submit')?.[0]?.[0] as CompetitionWrite
     expect(body).toMatchObject({ name: 'Medal', course_id: 'course-1', tee_ids: ['tee-1'], allowance_pct: 90, holes: 18, nine: null })
     expect(body.divisions).toEqual([{ name: 'Div 1', min_handicap_index: -2, max_handicap_index: 18, sort_order: 0 }])
   })
@@ -441,7 +441,7 @@ describe('CompetitionForm', () => {
     await w.find('[data-test="tee-tee-1"]').setValue(true)
     await w.find('[data-test="tee-tee-1"]').setValue(false)
     await w.find('[data-test="tee-tee-1"]').setValue(true)
-    await w.findAll('select')[3]!.setValue(9)
+    await w.findAll('select')[3]!.setValue('9')
     expect(w.find('[data-test="comp-nine"]').exists()).toBe(true)
     await w.find('[data-test="comp-nine"]').setValue('back')
     await w.find('[data-test="add-division"]').trigger('click')

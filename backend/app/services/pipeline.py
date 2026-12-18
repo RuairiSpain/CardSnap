@@ -72,6 +72,8 @@ class CellDraft:
     vision: str | None
     polygon: list[list[float]] | None
     value: str = ""
+    extracted_value: str = ""
+    reviewed: bool = False
 
 
 def vision_values(result: VisionResult | None) -> dict[str, str | None]:
@@ -240,6 +242,7 @@ class Pipeline(Service):
         drafts = self._drafts(specs, ocr, vision, alignment)
         with metrics.step("merge"):
             positions = self._merge(scan, drafts, image)
+        self._reapply_corrections(scan, drafts)
         if vision is not None and template is not None and len(vision.players) != len(positions):
             warnings.append(warning(WarningCode.PLAYER_COUNT_MISMATCH, detail=f"vision={len(vision.players)}"))
         self._signature_warnings(drafts, positions, warnings)
@@ -434,19 +437,35 @@ class Pipeline(Service):
             signals = confidence.empty_signals()
             signals["agreement"] = confidence.agreement(d.ocr, d.vision) if d.spec.kind not in SIGNATURE_KINDS else None
             signals["ocr_confidence"] = d.ocr_confidence
-            cell.value = cell.original_value = d.value[:80]
+            extracted = d.extracted_value[:80]
+            cell.original_value = extracted
+            cell.value = d.value[:80]
             cell.ocr_value = d.ocr[:80] if d.ocr is not None else None
             cell.ocr_confidence = d.ocr_confidence
             cell.vision_value = d.vision[:80] if d.vision is not None else None
             cell.signals = signals
             cell.polygon = d.polygon
-            cell.corrected = False
+            cell.corrected = d.reviewed and cell.value != cell.original_value
         corrected_ids = {c.cell_id for c in self.repo(Correction).list(Correction.scan_id == scan.id)}
         for key, cell in existing.items():
             if key not in keep and cell.id not in corrected_ids:
                 cells_repo.delete(cell)
         self.session.flush()
         self._persist_players(scan, drafts, positions)
+
+    def _reapply_corrections(self, scan: Scan, drafts: Sequence[CellDraft]) -> None:
+        """Keep reviewed cell values authoritative while refreshing their extraction evidence."""
+        cells = {c.id: c for c in self.repo(ScanCell).list(ScanCell.scan_id == scan.id)}
+        by_key = {cell.cell_key: cell for cell in cells.values()}
+        reviewed_ids = {c.cell_id for c in self.repo(Correction).list(Correction.scan_id == scan.id)}
+        for draft in drafts:
+            draft.extracted_value = draft.value
+            existing = by_key.get(draft.spec.key)
+            if existing is not None and existing.id in reviewed_ids:
+                draft.value = existing.value
+                draft.reviewed = True
+        if any(draft.reviewed for draft in drafts) and scan.score_mode_requested == ScoreModeRequest.AUTO:
+            scan.score_mode = None
 
     def _persist_players(self, scan: Scan, drafts: Sequence[CellDraft], positions: Sequence[int]) -> None:
         players_repo = self.repo(ScanPlayer)
@@ -488,7 +507,15 @@ class Pipeline(Service):
             "ocr_words": [{"text": w.text, "polygon": w.polygon, "confidence": w.confidence} for w in (ocr.words if ocr else ())],
             "vision_players": len(vision.players) if vision else None,
             "cells": [
-                {"key": d.spec.key, "ocr": d.ocr, "vision": d.vision, "value": d.value, "polygon": d.polygon} for d in drafts
+                {
+                    "key": d.spec.key,
+                    "ocr": d.ocr,
+                    "vision": d.vision,
+                    "value": d.extracted_value,
+                    "reviewed_value": d.value if d.reviewed else None,
+                    "polygon": d.polygon,
+                }
+                for d in drafts
             ],
         }
         self.container.blobs.put_bytes(path, json.dumps(payload).encode(), "application/json")
@@ -497,8 +524,6 @@ class Pipeline(Service):
     def _finish(self, scan: Scan) -> None:
         scan.processing_finished_at = self.now()
         cells = self.repo(ScanCell).list(ScanCell.scan_id == scan.id)
-        for cell in cells:
-            cell.original_band = cell.band
         approvals = self.other(ApprovalService)
         if approvals.can_auto_approve(scan, self.other(UsageService).club()):
             approvals.approve(scan, auto=True)

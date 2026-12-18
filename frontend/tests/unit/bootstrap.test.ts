@@ -9,6 +9,7 @@ import * as routerModule from '@/router'
 import { fakeAuth, makeRouter } from '../helpers'
 
 vi.mock('@/App.vue', () => ({ default: { name: 'AppStub', render: () => null } }))
+vi.mock('vue-konva', () => ({ default: { install: vi.fn() } }))
 
 const CONFIG = {
   apiBaseUrl: 'https://api.test',

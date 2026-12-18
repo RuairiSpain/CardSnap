@@ -29,6 +29,25 @@ describe('App', () => {
     w.unmount()
   })
 
+  it('switches visible queues and flush targets with the authenticated owner', async () => {
+    const ctx = await setupApp()
+    const auth = useAuthStore()
+    const queue = useOfflineQueueStore()
+    const load = vi.spyOn(queue, 'load').mockResolvedValue(undefined)
+    const flush = vi.spyOn(queue, 'flush').mockResolvedValue({ uploaded: 0, failed: 0 })
+    const w = await mountView(App, ctx, { global: { stubs: { AppShell: ShellStub } } })
+    auth.me = { ...auth.me!, id: 'other-owner' }
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(flush).toHaveBeenCalledTimes(2)
+    auth.authenticated = false
+    auth.me = null
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(3)
+    expect(flush).toHaveBeenCalledTimes(2)
+    w.unmount()
+  })
+
   it('still flushes when IndexedDB is unavailable, and skips flushing when signed out', async () => {
     const ctx = await setupApp('/c/club-1/dashboard')
     const queue = useOfflineQueueStore()

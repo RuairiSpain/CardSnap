@@ -158,7 +158,7 @@ describe('CaptureView', () => {
   it('starts the camera, snaps a frame and stops', async () => {
     const stop = vi.fn()
     Object.defineProperty(navigator, 'mediaDevices', {
-      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop }] })) },
+      value: { getUserMedia: vi.fn(async () => Object.assign(new MediaStream(), { getTracks: () => [{ stop }] })) },
       configurable: true
     })
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)

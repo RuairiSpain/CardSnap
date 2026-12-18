@@ -7,6 +7,9 @@ import hmac
 import json
 from datetime import timedelta
 
+import sqlalchemy as sa
+
+from app.db.models import OutboxMessage
 from app.services.ports import StripeSubscriptionInfo
 from tests.api.test_scans import setup_card_course
 from tests.conftest import STAFF, Api, truth_card
@@ -89,7 +92,7 @@ def test_outbound_webhooks(api: Api, sender, clock) -> None:  # type: ignore[no-
     assert secret.startswith("whsec_") and endpoint["active"] is True
     test = api.client.post(f"/api/v1/webhooks/{endpoint['id']}/test", headers=api.h())
     assert test.status_code == 202
-    url, body, headers = sender.calls[-1]
+    _url, body, headers = sender.calls[-1]
     timestamp, v1 = (part.split("=", 1)[1] for part in headers["X-CardSnap-Signature"].split(","))
     assert v1 == hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
     assert headers["X-CardSnap-Event"] == "ping" and json.loads(body)["type"] == "ping"
@@ -104,7 +107,10 @@ def test_outbound_webhooks(api: Api, sender, clock) -> None:  # type: ignore[no-
     api.client.post(f"/api/v1/webhooks/{endpoint['id']}/test", headers=api.h())
     failed = api.client.get(f"/api/v1/webhooks/{endpoint['id']}/deliveries", headers=api.h()).json()["items"][0]
     assert failed["status"] == "pending" and failed["attempts"] == 1 and failed["last_status_code"] == 500 and failed["next_attempt_at"]
-    assert len(api.container.queue.delayed_webhooks) == 1  # type: ignore[attr-defined]
+    with api.container.session() as session:
+        retry = session.scalars(sa.select(OutboxMessage).where(OutboxMessage.dispatched_at.is_(None))).one()
+        assert retry.kind == "webhook" and retry.payload["delivery_id"] == failed["id"]
+        assert retry.available_at > clock.now()
     listed = api.client.get("/api/v1/webhooks", headers=api.h()).json()["items"][0]
     assert listed["failure_count"] == 1 and "secret" not in listed
     rotated = api.client.post(f"/api/v1/webhooks/{endpoint['id']}/rotate-secret", headers=api.h()).json()

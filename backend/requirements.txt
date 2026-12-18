@@ -8,7 +8,7 @@
 #     `--require-hashes` into .python_packages and ships the lock inside the artifact (requirements.lock.txt).
 # Bump a pin here (Dependabot does it weekly) and both CI and CD follow.
 fastapi==0.115.12
-azure-functions==1.21.3
+azure-functions==1.26.0
 sqlalchemy==2.0.40
 alembic==1.15.2
 pydantic==2.11.3
